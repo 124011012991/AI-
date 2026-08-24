@@ -1,0 +1,188 @@
+// CareBridge AI — Hospital Capacity Recovery Platform
+// Prisma schema. Database-agnostic — uses SQLite for local/dev by default.
+// To switch to Neon PostgreSQL in production, change the datasource provider
+// to "postgresql" and set DATABASE_URL to the Neon connection string.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ===== Master data =====
+
+model Department {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  name          String
+  bedDemand     Int      @default(50)   // 0-100 pressure indicator
+  totalBeds     Int      @default(20)
+  createdAt     DateTime @default(now())
+
+  beds          Bed[]
+  patients      Patient[]
+  dischargeCases DischargeCase[]
+}
+
+model Bed {
+  id            String   @id @default(cuid())
+  bedNumber     String   @unique
+  bedType       String                    // ICU | GENERAL | PRIVATE | WARD
+  departmentId  String
+  status        String   @default("OCCUPIED") // AVAILABLE | OCCUPIED | RECOVERABLE | CLEANING
+  department    Department @relation(fields: [departmentId], references: [id])
+  patient       Patient?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([departmentId])
+  @@index([status])
+}
+
+model Patient {
+  id            String   @id @default(cuid())
+  patientCode   String   @unique          // P-1024
+  name          String                     // anonymized label
+  age           Int
+  gender        String
+  departmentId  String
+  bedId         String? @unique
+  department    Department @relation(fields: [departmentId], references: [id])
+  bed           Bed?       @relation(fields: [bedId], references: [id])
+  admissionDate DateTime
+  dischargeReady Boolean  @default(false)
+  dischargeReadyAt DateTime?
+  createdAt     DateTime @default(now())
+
+  dischargeCase DischargeCase?
+
+  @@index([departmentId])
+  @@index([bedId])
+  @@index([dischargeReady])
+}
+
+// ===== Discharge workflow =====
+
+model DischargeCase {
+  id              String   @id @default(cuid())
+  patientId       String   @unique
+  patient         Patient  @relation(fields: [patientId], references: [id])
+  departmentId    String
+  department      Department @relation(fields: [departmentId], references: [id])
+  dischargeReadyAt DateTime
+  status          String   @default("PENDING") // PENDING | COMPLETED
+  completedAt     DateTime?
+  priorityScore   Int      @default(0)
+  primaryBottleneck String?                    // computed
+  totalDelayMinutes Int     @default(0)        // computed sum
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  checkpoints     Checkpoint[]
+  timeline        TimelineEvent[]
+  recoveryScore   RecoveryScore?
+  alerts          Alert[]
+
+  @@index([departmentId])
+  @@index([status])
+  @@index([priorityScore])
+  @@index([primaryBottleneck])
+}
+
+// 7 checkpoints unified into a single table for query efficiency.
+// type: LAB | PHARMACY | INSURANCE | TRANSPORT | DOCTOR | FAMILY | BILLING
+// status: COMPLETED | PENDING | DELAYED
+model Checkpoint {
+  id              String   @id @default(cuid())
+  dischargeCaseId String
+  dischargeCase   DischargeCase @relation(fields: [dischargeCaseId], references: [id], onDelete: Cascade)
+  type            String
+  status          String   @default("PENDING")
+  requestedAt     DateTime
+  completedAt     DateTime?
+  delayMinutes    Int      @default(0)
+  severity        Int      @default(0)  // 0-100 bottleneck severity weight
+  metadata        String?               // JSON string for type-specific fields
+  createdAt       DateTime @default(now())
+
+  @@index([dischargeCaseId])
+  @@index([type])
+  @@index([status])
+}
+
+model TimelineEvent {
+  id              String   @id @default(cuid())
+  dischargeCaseId String
+  dischargeCase   DischargeCase @relation(fields: [dischargeCaseId], references: [id], onDelete: Cascade)
+  event           String
+  timestamp       DateTime
+  isDelay         Boolean  @default(false)
+  createdAt       DateTime @default(now())
+
+  @@index([dischargeCaseId])
+}
+
+// ===== Computed analytics =====
+
+model RecoveryScore {
+  id                  String   @id @default(cuid())
+  dischargeCaseId     String   @unique
+  dischargeCase       DischargeCase @relation(fields: [dischargeCaseId], references: [id], onDelete: Cascade)
+  score               Int                       // 0-100
+  tier                String                   // CRITICAL | HIGH | MEDIUM | LOW
+  factors             String                   // JSON breakdown
+  estimatedRecoveryMinutes Int
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([score])
+}
+
+model CapacityPrediction {
+  id              String   @id @default(cuid())
+  hourOffset      Int                       // 2, 6, 12, 24
+  availableBeds   Int
+  recoverableBeds Int
+  predictedAvailableBeds Int
+  predictedRecoverableBeds Int
+  createdAt       DateTime @default(now())
+
+  @@index([hourOffset])
+}
+
+model SimulationRun {
+  id              String   @id @default(cuid())
+  inputs          String                   // JSON
+  beforeState     String                   // JSON
+  afterState      String                   // JSON
+  improvementPct  Float
+  createdAt       DateTime @default(now())
+}
+
+model AIRecommendation {
+  id              String   @id @default(cuid())
+  priority        Int                       // 1, 2, 3 ...
+  title           String
+  body            String
+  expectedImpact  String
+  rootCauseText   String?                  // optional longer AI root-cause text
+  createdAt       DateTime @default(now())
+}
+
+model Alert {
+  id              String   @id @default(cuid())
+  severity        String                   // CRITICAL | HIGH | WARNING | INFO
+  category        String                   // checkpoint type or GENERIC
+  title           String
+  message         String
+  dischargeCaseId String?
+  dischargeCase   DischargeCase? @relation(fields: [dischargeCaseId], references: [id], onDelete: Cascade)
+  acknowledged     Boolean  @default(false)
+  createdAt       DateTime @default(now())
+
+  @@index([severity])
+  @@index([acknowledged])
+}
